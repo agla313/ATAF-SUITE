@@ -1,0 +1,12 @@
+{
+    "LICID-EXAMPLE-00001": {
+        "product_id": "PULSE_OF_V31_JIGSAW",
+        "expiry": "LIFETIME",
+        "bound_machine": "",
+        "first_seen": "",
+        "last_seen": "",
+        "activation_count": 0,
+        "revoked": false,
+        "note": "Licence exemple — remplacer par vos vraies licences"
+    }
+}

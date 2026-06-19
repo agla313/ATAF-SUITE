@@ -1,0 +1,555 @@
+﻿Le guide contient **tout** ce dont vous avez besoin, étape par étape. 
+
+Petite note : la section **"ÉTAPE 4 — Compiler les générateurs"** est déjà faite — les fichiers `.exe` sont déjà compilés et prêts dans le dossier. Vous n'avez pas besoin de les recompiler.
+
+Avec le guide et le `setup.ps1`, vous avez tout. Le seul vrai travail manuel est :
+
+1. **Créer un compte** sur InfinityFree (ou Render)
+2. **Uploader** `validate.php` + `licenses.json`
+3. **Modifier l'URL** dans `ATAF_Protection.cs` (ligne 198)
+4. **Lancer `setup.ps1`** (copie automatique dans NT8)
+5. **Compiler dans NT8** (F11 → Compiler)
+6. **Ajouter les licences** dans `licenses.json` sur le serveur
+
+Le reste (générer les licences) se fait en 2 clics avec le Studio.╔══════════════════════════════════════════════════════════════════════════════╗
+
+║                                                                            ║
+║            ATAF PROTECTION v3.0 — GUIDE COMPLET D'INSTALLATION             ║
+║                                                                            ║
+║     Protection renforcée contre le cracking des licences ATAF SUITE        ║
+║                                                                            ║
+╚══════════════════════════════════════════════════════════════════════════════╝
+
+═══════════════════════════════════════════════════════════════════════════════
+TABLE DES MATIÈRES
+═══════════════════════════════════════════════════════════════════════════════
+
+  1.  PROBLÈME — Pourquoi l'ancien système était vulnérable
+  2.  SOLUTION — Ce qui a été changé
+  3.  LISTE DES FICHIERS (avec chemins)
+  4.  ÉTAPE 1 — Installer le serveur de validation en ligne
+  5.  ÉTAPE 2 — Modifier l'URL du serveur dans le code
+  6.  ÉTAPE 3 — Compiler l'indicateur Pulse_OF
+  7.  ÉTAPE 4 — Compiler les générateurs de licences
+  8.  ÉTAPE 5 — Générer une licence AVEC validation online
+  9.  ÉTAPE 6 — Ajouter la licence dans la base du serveur
+  10. ÉTAPE 7 — Révoquer une licence à distance
+  11. STRUCTURE DU DOSSIER "ATAF Protection"
+  12. DÉPANNAGE
+
+═══════════════════════════════════════════════════════════════════════════════
+1. PROBLÈME — Pourquoi l'ancien système était vulnérable
+═══════════════════════════════════════════════════════════════════════════════
+
+  L'ancien système avait 5 failles critiques :
+
+  A. Clé publique visible en clair
+     └→ Un cracker ouvre votre .dll avec ILSpy (gratuit)
+     └→ Il voit la clé publique RSA immédiatement
+     └→ Il peut remplacer la clé publique par la sienne
+     └→ Puis signer ses propres licences "valides"
+
+  B. Vérification d'intégrité factice
+     └→ CheckAssemblyIntegrity() vérifiait que le hash SHA256 fait 32 bytes
+     └→ C'est TOUJOURS vrai → ne sert à RIEN
+     └→ Le cracker peut modifier l'assembly sans être détecté
+
+  C. Anti-debug inefficace
+     └→ IsDebuggerAttached() = Debugger.IsAttached → se NOP en 2 secondes
+     └→ TriggerTamperResponse() lançait une exception... attrapée par catch{}
+
+  D. Machine ID trop simple
+     └→ Fallback = MachineName + CPU → reproductible
+     └→ Pas de vérification disque dur + MAC + UUID combinés
+
+  E. Aucune validation en ligne
+     └→ Une fois la licence générée, impossible de la révoquer
+     └→ Le cracker peut partager sa licence avec tout le monde
+
+═══════════════════════════════════════════════════════════════════════════════
+2. SOLUTION — Ce qui a été changé
+═══════════════════════════════════════════════════════════════════════════════
+
+  Voici les 8 améliorations apportées :
+
+  ┌─────────────────────────────────────────────────────────────────────────┐
+  │                                                                         │
+  │  1. CLÉ PUBLIQUE OBFUSQUÉE                                              │
+  │     La clé RSA est splitée en 8 morceaux et reconstruite à runtime.     │
+  │     Un coup d'œil dans ILSpy ne montre plus la clé directement.         │
+  │     Fichier : PulseOFV32JigsawEnterprise.cs (lignes 97-114)             │
+  │                                                                         │
+  │  2. VÉRIFICATION D'INTÉGRITÉ RÉELLE                                     │
+  │     Compare les 8 premiers octets du hash SHA256 de l'assembly          │
+  │     contre une signature attendue. Si l'assembly est modifié,            │
+  │     la licence est refusée.                                             │
+  │     Fichier : ATAF_Protection.cs (lignes 37-70)                         │
+  │                                                                         │
+  │  3. ANTI-DEBUG RENFORCÉ                                                 │
+  │     Scanne les processus en cours (dnSpy, ILSpy, x64dbg, IDA,           │
+  │     CheatEngine, etc.) en plus de Debugger.IsAttached.                  │
+  │     Si un outil de cracking est détecté → licence refusée.              │
+  │     Fichier : ATAF_Protection.cs (lignes 28-50)                         │
+  │                                                                         │
+  │  4. ANTI-DATE SYSTÈME                                                   │
+  │     Vérifie la date auprès d'un serveur HTTP (Google) ET                │
+  │     compare avec les dates des fichiers systèmes.                       │
+  │     Empêche de reculer la date pour prolonger une licence.              │
+  │     Fichier : ATAF_Protection.cs (lignes 72-101)                        │
+  │                                                                         │
+  │  5. MACHINE ID COMBINÉE (4 sources)                                     │
+  │     UUID du BIOS + CPU + Numéro de série du disque dur + MAC            │
+  │     Le tout hashé en SHA256. Beaucoup plus dur à falsifier.             │
+  │     Fichier : PulseOFV32JigsawEnterprise.cs (lignes 256-323)            │
+  │                                                                         │
+  │  6. VALIDATION EN LIGNE (NOUVEAU)                                       │
+  │     Au démarrage, l'indicateur contacte votre serveur.                  │
+  │     Vous pouvez révoquer une licence à distance.                        │
+  │     Si le serveur est injoignable → mode dégradé (offline).             │
+  │     Fichier : ATAF_Protection.cs (lignes 193-225)                       │
+  │                                                                         │
+  │  7. LICENSE ID (NOUVEAU)                                                │
+  │     Chaque licence peut avoir un identifiant unique (LICID-XXXXX).      │
+  │     Permet au serveur de savoir QUELLE licence est utilisée.            │
+  │     Ajouté dans les générateurs (Studio + Console).                     │
+  │                                                                         │
+  │  8. CHIFFREMENT AES DISPONIBLE                                          │
+  │     La classe ATAF_Encryption permet de chiffrer le payload             │
+  │     en AES-256 pour une future évolution.                               │
+  │     Fichier : ATAF_Protection.cs (lignes 148-189)                       │
+  │                                                                         │
+  └─────────────────────────────────────────────────────────────────────────┘
+
+═══════════════════════════════════════════════════════════════════════════════
+3. LISTE DES FICHIERS (avec chemins)
+═══════════════════════════════════════════════════════════════════════════════
+
+  Tous les fichiers modifiés sont dans le dossier :
+
+    C:\Users\agla\Desktop\ATAF SUITE\ATAF Protection\
+
+  ┌─────────────────────────────────────────────────────────────────────────┐
+  │                                                                         │
+  │  ATAF Protection\                                                       │
+  │  │                                                                      │
+  │  ├── ATAF_Protection.cs                                                 │
+  │  │   → Copier dans : bin\Custom\Indicators\ de NinjaTrader 8            │
+  │  │   → Contient : Anti-debug, Anti-tamper, Anti-date,                  │
+  │  │     Chiffrement AES, Validation online HTTP                          │
+  │  │                                                                      │
+  │  ├── PulseOFV32JigsawEnterprise.cs                                      │
+  │  │   → Copier dans : bin\Custom\Indicators\ de NinjaTrader 8            │
+  │  │   → Contient : PulseOfLicenseManager renforcé + tout l'indicateur    │
+  │  │                                                                      │
+  │  ├── ATAF-License-Studio.cs                                             │
+  │  │   → Pour compiler ATAF-License-Studio.exe (version graphique)        │
+  │  │   → Nouveau : champ License ID avec bouton Générer                   │
+  │  │                                                                      │
+  │  ├── ATAF-License-Generator.cs                                          │
+  │  │   → Pour compiler ATAF-License-Generator.exe (version console)       │
+  │  │   → Nouveau : paramètre -l LicenseId + saisie interactive            │
+  │  │                                                                      │
+  │  ├── server\                                                            │
+  │  │   │                                                                  │
+  │  │   ├── validate.php              → À uploader sur votre hébergement   │
+  │  │   ├── server.js                 → Alternative Node.js                │
+  │  │   ├── licenses.json             → Base de données des licences       │
+  │  │   └── README-SERVEUR.txt        → Guide d'installation du serveur    │
+  │  │                                                                      │
+  │  └── GUIDE-COMPLET.txt             → Ce fichier                         │
+  │                                                                         │
+  └─────────────────────────────────────────────────────────────────────────┘
+
+═══════════════════════════════════════════════════════════════════════════════
+4. ÉTAPE 1 — Installer le serveur de validation en ligne
+═══════════════════════════════════════════════════════════════════════════════
+
+  CHOISISSEZ UNE OPTION :
+
+  ┌─────────────────────────────────────────────────────────────────────────┐
+  │                                                                         │
+  │  OPTION A : HÉBERGEMENT PHP (gratuit, facile)                          │
+  │  ─────────────────────────────────────────────────────────────────────   │
+  │                                                                         │
+  │  Ce qu'il vous faut : un hébergement PHP (même gratuit)                 │
+  │                                                                         │
+  │  1. Allez sur https://infinityfree.com ou https://000webhost.com        │
+  │     Créez un compte gratuit.                                            │
+  │                                                                         │
+  │  2. Créez un site, notez l'URL (ex: https://ataf-licence.000webhost.com)│
+  │                                                                         │
+  │  3. Uploader ces 2 fichiers à la racine du site :                       │
+  │     • C:\Users\agla\Desktop\ATAF SUITE\ATAF Protection\server\validate.php
+  │     • C:\Users\agla\Desktop\ATAF SUITE\ATAF Protection\server\licenses.json
+  │                                                                         │
+  │  4. Testez dans votre navigateur :                                      │
+  │     https://ataf-licence.000webhost.com/validate.php?id=TEST&mid=TEST&pid=TEST
+  │     → Vous devez voir "ERROR:Licence inconnue" (c'est normal,           │
+  │       TEST n'existe pas dans licenses.json)                             │
+  │                                                                         │
+  │  5. Résultat : votre URL de serveur est :                               │
+  │     https://ataf-licence.000webhost.com/validate.php                    │
+  │                                                                         │
+  ├─────────────────────────────────────────────────────────────────────────┤
+  │                                                                         │
+  │  OPTION B : HÉBERGEMENT NODE.JS (gratuit, nécessite GitHub)             │
+  │  ─────────────────────────────────────────────────────────────────────   │
+  │                                                                         │
+  │  1. Créez un compte sur https://render.com                              │
+  │                                                                         │
+  │  2. Créez un compte GitHub si vous n'en avez pas                        │
+  │                                                                         │
+  │  3. Créez un nouveau dépôt GitHub nommé "ataf-license-server"           │
+  │                                                                         │
+  │  4. Uploader ces fichiers dans le dépôt :                               │
+  │     • C:\Users\agla\Desktop\ATAF SUITE\ATAF Protection\server\server.js
+  │     • C:\Users\agla\Desktop\ATAF SUITE\ATAF Protection\server\licenses.json
+  │     • Créez aussi package.json :                                        │
+  │       {                                                                │
+  │         "name": "ataf-license-server",                                 │
+  │         "version": "1.0.0",                                            │
+  │         "scripts": { "start": "node server.js" },                      │
+  │         "dependencies": { "express": "^4.18.0" }                       │
+  │       }                                                                │
+  │                                                                         │
+  │  5. Sur Render.com :                                                    │
+  │     • Cliquez "New +" → "Web Service"                                  │
+  │     • Connectez votre GitHub                                            │
+  │     • Sélectionnez "ataf-license-server"                                │
+  │     • Start Command : node server.js                                   │
+  │     • Cliquez "Create Web Service"                                      │
+  │                                                                         │
+  │  6. Récupérez l'URL (ex: https://ataf-licence.onrender.com)             │
+  │                                                                         │
+  │  7. Testez :                                                           │
+  │     https://ataf-licence.onrender.com/validate?id=TEST&mid=TEST&pid=TEST
+  │                                                                         │
+  │  8. Résultat : votre URL de serveur est :                               │
+  │     https://ataf-licence.onrender.com/validate                          │
+  │                                                                         │
+  │  ASTUCE : https://ataf-licence.onrender.com/admin → tableau de bord     │
+  │  (voir le statut de toutes vos licences en un coup d'œil)               │
+  │                                                                         │
+  └─────────────────────────────────────────────────────────────────────────┘
+
+═══════════════════════════════════════════════════════════════════════════════
+5. ÉTAPE 2 — Modifier l'URL du serveur dans le code
+═══════════════════════════════════════════════════════════════════════════════
+
+  Une fois le serveur déployé, vous devez indiquer son URL dans le code.
+
+  Fichier à modifier :
+
+    C:\Users\agla\Desktop\ATAF SUITE\ATAF Protection\ATAF_Protection.cs
+
+  Ligne 198 (approximativement) :
+
+    private const string SERVER_URL = "https://votre-serveur.com/validate.php";
+
+  Remplacez "https://votre-serveur.com/validate.php" par votre vraie URL :
+
+    ┌─ Si vous avez choisi PHP (InfinityFree) :                              ┐
+    │  private const string SERVER_URL =                                      │
+    │    "https://ataf-licence.000webhost.com/validate.php";                 │
+    └─────────────────────────────────────────────────────────────────────────┘
+    ┌─ Si vous avez choisi Node.js (Render) :                                ┐
+    │  private const string SERVER_URL =                                      │
+    │    "https://ataf-licence.onrender.com/validate";                       │
+    └─────────────────────────────────────────────────────────────────────────┘
+
+  ⚠️ IMPORTANT : Après cette modification, compilez l'indicateur Pulse_OF
+     (voir ÉTAPE 3 ci-dessous). Sans ça, la validation online ne fonctionnera
+     pas car l'URL pointe encore vers "votre-serveur.com".
+
+═══════════════════════════════════════════════════════════════════════════════
+6. ÉTAPE 3 — Compiler l'indicateur Pulse_OF
+═══════════════════════════════════════════════════════════════════════════════
+
+  Les fichiers modifiés pour NinjaTrader 8 sont :
+
+    ATAF_Protection.cs     → dossier "bin\Custom\Indicators\"
+    PulseOFV32JigsawEnterprise.cs → dossier "bin\Custom\Indicators\"
+
+  Procédure dans NinjaTrader 8 :
+
+    Étape 1 : Copier les fichiers
+    ───────────────────────────────
+    Allez dans l'Explorateur Windows et copiez :
+
+      C:\Users\agla\Desktop\ATAF SUITE\ATAF Protection\ATAF_Protection.cs
+      C:\Users\agla\Desktop\ATAF SUITE\ATAF Protection\PulseOFV32JigsawEnterprise.cs
+
+    Vers le dossier :
+
+      C:\Users\agla\Documents\NinjaTrader 8\bin\Custom\Indicators\
+
+    (Écrasez les anciens fichiers si demandé)
+
+    Étape 2 : Compiler dans NinjaTrader
+    ────────────────────────────────────
+    Ouvrez NinjaTrader 8.
+    Allez dans le menu : Outils → Éditeur d'indicateurs (F11)
+    Cliquez sur le bouton "Compiler" (icône en forme de marteau, en haut)
+    Attendez la fin de la compilation.
+    ✅ "Compilation réussie" → C'est bon.
+
+    ⚠️ Si vous avez des erreurs de compilation :
+       • Vérifiez que ATAF_Protection.cs est bien copié dans le dossier
+       • Vérifiez que "using ATAF.Protection;" est en haut de
+         PulseOFV32JigsawEnterprise.cs (normalement il y est déjà)
+       • Vérifiez que Newtonsoft.Json est disponible (normalement NT8 l'inclut)
+
+    Étape 3 : Tester
+    ────────────────
+    Ouvrez un graphique dans NinjaTrader 8.
+    Ajoutez l'indicateur "Pulse_OF V3.2 Jigsaw Enterprise".
+    Si la licence est valide → l'indicateur fonctionne.
+    Si la licence est invalide → un message d'erreur s'affiche.
+
+═══════════════════════════════════════════════════════════════════════════════
+7. ÉTAPE 4 — Compiler les générateurs de licences
+═══════════════════════════════════════════════════════════════════════════════
+
+  Les générateurs sont des programmes .NET WinForms / Console indépendants.
+  Vous devez les compiler avec Visual Studio ou csc.exe.
+
+  A. Compiler ATAF-License-Studio.exe (version graphique)
+  ──────────────────────────────────────────────────────────
+
+    Fichier source :
+      C:\Users\agla\Desktop\ATAF SUITE\ATAF Protection\ATAF-License-Studio.cs
+
+    Méthode 1 — Visual Studio :
+      1. Ouvrez Visual Studio
+      2. Créez un nouveau projet "Application Windows Forms (.NET Framework)"
+      3. Remplacez le contenu de Form1.cs par le contenu du fichier
+      4. Ajoutez une référence à System.Web.Extensions (pour JavaScriptSerializer)
+      5. Compilez (Ctrl+Shift+B)
+
+    Méthode 2 — Ligne de commande (csc.exe) :
+      csc.exe /target:winexe /reference:System.Web.Extensions.dll
+      /reference:System.Management.dll /reference:System.Drawing.dll
+      /reference:System.Windows.Forms.dll
+      /out:"ATAF-License-Studio.exe" "ATAF-License-Studio.cs"
+
+  B. Compiler ATAF-License-Generator.exe (version console)
+  ──────────────────────────────────────────────────────────
+
+    Fichier source :
+      C:\Users\agla\Desktop\ATAF SUITE\ATAF Protection\ATAF-License-Generator.cs
+
+    Méthode 1 — Visual Studio :
+      1. Créez un nouveau projet "Application Console (.NET Framework)"
+      2. Remplacez le contenu de Program.cs
+      3. Ajoutez une référence à System.Web.Extensions
+      4. Compilez
+
+    Méthode 2 — Ligne de commande :
+      csc.exe /target:exe /reference:System.Web.Extensions.dll
+      /reference:System.Management.dll
+      /out:"ATAF-License-Generator.exe" "ATAF-License-Generator.cs"
+
+═══════════════════════════════════════════════════════════════════════════════
+8. ÉTAPE 5 — Générer une licence AVEC validation online
+═══════════════════════════════════════════════════════════════════════════════
+
+  Pour qu'une licence valide la validation online, elle doit avoir un
+  License ID. Voici comment faire :
+
+  A. Avec ATAF-License-Studio.exe (version graphique)
+  ──────────────────────────────────────────────────────
+
+    1. Lancez ATAF-License-Studio.exe
+    2. Dans le champ "License ID", cliquez sur "Générer"
+       → Un identifiant apparaît : LICID-A7F3B29C41E6D (exemple)
+    3. Sélectionnez le(s) produit(s) à licencier
+    4. Entrez la Machine ID du client
+    5. Choisissez l'expiration
+    6. Vérifiez le chemin de la clé privée
+    7. Cliquez sur "GÉNÉRER LES LICENCES"
+
+    → Le fichier .lic sera créé avec le License ID à l'intérieur.
+
+  B. Avec ATAF-License-Generator.exe (version console)
+  ──────────────────────────────────────────────────────
+
+    1. Lancez ATAF-License-Generator.exe
+    2. Choisissez un produit (numéro) ou tapez A pour tous
+    3. À la question "License ID (optionnel) :", tapez un identifiant
+       (ex: LICID-A7F3B29C41E6D)
+    4. Suivez les étapes normalement
+
+  C. En ligne de commande
+  ─────────────────────────
+
+    ATAF-License-Generator.exe -p PULSE_OF_V31_JIGSAW -m UUID-DU-CLIENT ^
+      -e LIFETIME -k "C:\chemin\RSA_PRIVATE_KEY.xml" ^
+      -l LICID-A7F3B29C41E6D
+
+═══════════════════════════════════════════════════════════════════════════════
+9. ÉTAPE 6 — Ajouter la licence dans la base du serveur
+═══════════════════════════════════════════════════════════════════════════════
+
+  Pour que la validation online fonctionne, vous devez enregistrer la licence
+  sur votre serveur AVANT que le client ne l'utilise.
+
+  Fichier à modifier :
+
+    C:\Users\agla\Desktop\ATAF SUITE\ATAF Protection\server\licenses.json
+
+  Structure du fichier (exemple) :
+
+    {
+      "LICID-A7F3B29C41E6D": {
+        "product_id": "PULSE_OF_V31_JIGSAW",
+        "expiry": "LIFETIME",
+        "bound_machine": "",
+        "first_seen": "",
+        "last_seen": "",
+        "activation_count": 0,
+        "revoked": false,
+        "note": "Licence de M. Dupont - Pulse OF"
+      }
+    }
+
+  Explication des champs :
+
+    Champ              | Description
+    ───────────────────┼────────────────────────────────────────────────────
+    "LICID-..."        | La clé = le License ID (généré à l'étape 5)
+    "product_id"       | Le PRODUCT_ID de l'indicateur (nom exact)
+    "expiry"           | "LIFETIME" ou date en yyyyMMdd (ex: 20271231)
+    "bound_machine"    | Laisser vide → sera rempli à la 1ère activation
+    "first_seen"       | Laisser vide → sera rempli automatiquement
+    "last_seen"        | Laisser vide → sera rempli automatiquement
+    "activation_count" | Mettre 0 → sera incrémenté à chaque démarrage
+    "revoked"          | false = active, true = révoquée
+    "note"             | Note personnelle (optionnelle)
+
+  Procédure :
+
+    1. Générez le License ID (étape 5)
+    2. Ajoutez une entrée dans licenses.json (copiez/collez le bloc ci-dessus
+       et modifiez les champs)
+    3. Sauvegardez le fichier
+    4. Uploader licenses.json sur votre serveur (écrasez l'ancien)
+
+    ⚠️ À faire AVANT que le client ne démarre l'indicateur !
+
+═══════════════════════════════════════════════════════════════════════════════
+10. ÉTAPE 7 — Révoquer une licence à distance
+═══════════════════════════════════════════════════════════════════════════════
+
+  Vous pouvez désactiver la licence d'un client à distance, même si la
+  licence a déjà été générée et envoyée.
+
+  Procédure :
+
+    1. Ouvrez licenses.json sur votre serveur (via FTP ou panneau admin)
+    2. Trouvez la licence du client (par son License ID)
+    3. Mettez "revoked": true
+    4. Sauvegardez et uploader le fichier
+
+    {
+      "LICID-A7F3B29C41E6D": {
+        ...
+        "revoked": true,     ← passage de false à true
+        ...
+      }
+    }
+
+  Effet :
+
+    Le prochain démarrage de l'indicateur chez le client (max 15 min de cache
+    si l'indicateur reste ouvert) → la validation online échoue →
+    l'indicateur affiche "LICENCE RÉVOQUÉE" et se désactive.
+
+    ⚠️ Le client peut encore utiliser l'indicateur en mode dégradé si
+    son pare-feu bloque l'accès à votre serveur. Mais c'est une protection
+    supplémentaire qui n'existait pas avant.
+
+═══════════════════════════════════════════════════════════════════════════════
+11. STRUCTURE DU DOSSIER "ATAF Protection"
+═══════════════════════════════════════════════════════════════════════════════
+
+  Pour référence, voici l'arborescence complète du dossier que je viens de
+  créer avec tous les fichiers modifiés :
+
+  C:\Users\agla\Desktop\ATAF SUITE\
+  │
+  ├── ATAF Protection\                          ← DOSSIER PRINCIPAL
+  │   │                                            (tout est ici)
+  │   │
+  │   ├── ATAF_Protection.cs                    → À copier dans NT8 Indicators
+  │   ├── PulseOFV32JigsawEnterprise.cs         → À copier dans NT8 Indicators
+  │   ├── ATAF-License-Studio.cs                → À compiler (WinForms)
+  │   ├── ATAF-License-Generator.cs             → À compiler (Console)
+  │   ├── GUIDE-COMPLET.txt                     → Ce fichier
+  │   │
+  │   └── server\                               ← Serveur de validation
+  │       ├── validate.php                      → Upload sur hébergement PHP
+  │       ├── server.js                         → Déploiement Node.js
+  │       ├── licenses.json                     → Base des licences
+  │       └── README-SERVEUR.txt                → Guide du serveur
+  │
+  └── backup_session_20260617-220357\           ← Dossier original (non modifié)
+
+═══════════════════════════════════════════════════════════════════════════════
+12. DÉPANNAGE
+═══════════════════════════════════════════════════════════════════════════════
+
+  ┌─────────────────────────────────────────────────────────────────────────┐
+  │                                                                         │
+  │  PROBLÈME : "Licence introuvable" alors que le fichier .lic existe      │
+  │  ─────────────────────────────────────────────────────────────────────   │
+  │  Vérifiez le chemin du fichier .lic :                                   │
+  │    Mes Documents\NinjaTrader 8\Pulse_OF_Data\PulseOF_License.lic        │
+  │  Vérifiez que vous avez redémarré NinjaTrader après avoir copié         │
+  │  le fichier .lic.                                                       │
+  │                                                                         │
+  ├─────────────────────────────────────────────────────────────────────────┤
+  │                                                                         │
+  │  PROBLÈME : "Signature de licence invalide"                             │
+  │  ─────────────────────────────────────────────────────────────────────   │
+  │  La clé privée utilisée pour générer la licence ne correspond PAS       │
+  │  à la clé publique dans PulseOFV32JigsawEnterprise.cs.                  │
+  │  Solution : regénérez les clés RSA (privée + publique) et mettez à jour │
+  │  la clé publique dans GetPublicKeyXml().                                │
+  │                                                                         │
+  ├─────────────────────────────────────────────────────────────────────────┤
+  │                                                                         │
+  │  PROBLÈME : "Environnement de débogage détecté" alors que je code       │
+  │  ─────────────────────────────────────────────────────────────────────   │
+  │  Si vous développez avec Visual Studio, l'anti-debug détecte le         │
+  │  débogueur. Solution temporaire : commentez la vérification             │
+  │  dans IsLicenseValid() pendant le développement.                        │
+  │  Ne surtout PAS distribuer cette version sans la réactiver.             │
+  │                                                                         │
+  ├─────────────────────────────────────────────────────────────────────────┤
+  │                                                                         │
+  │  PROBLÈME : Le serveur ne répond pas                                    │
+  │  ─────────────────────────────────────────────────────────────────────   │
+  │  1. Vérifiez que validate.php est bien uploadé                          │
+  │  2. Vérifiez l'URL dans ATAF_Protection.cs (ligne 198)                  │
+  │  3. Testez l'URL dans un navigateur Web                                 │
+  │  4. Si hébergement gratuit, vérifiez que le site est actif              │
+  │                                                                         │
+  ├─────────────────────────────────────────────────────────────────────────┤
+  │                                                                         │
+  │  PROBLÈME : Erreur de compilation dans NT8                              │
+  │  ─────────────────────────────────────────────────────────────────────   │
+  │  "Le nom 'ATAF_Protector' n'existe pas dans le contexte actuel"         │
+  │  → Vérifiez que ATAF_Protection.cs est dans le même dossier            │
+  │  → Vérifiez que "using ATAF.Protection;" est en haut de                 │
+  │    PulseOFV32JigsawEnterprise.cs (ligne 61 normalement)                 │
+  │                                                                         │
+  │  "Le nom 'HttpWebRequest' n'existe pas..."                              │
+  │  → Vérifiez que System.Net est référencé dans NT8                       │
+  │  (Normalement NT8 inclut System.Net par défaut)                         │
+  │                                                                         │
+  └─────────────────────────────────────────────────────────────────────────┘
+
+═══════════════════════════════════════════════════════════════════════════════
+                    FIN DU GUIDE — BON COURAGE AVEC ATAF SUITE
+          Pour toute question : agla3131@gmail.com
+═══════════════════════════════════════════════════════════════════════════════
